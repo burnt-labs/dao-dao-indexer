@@ -1,9 +1,10 @@
 {
   "files": {
+    "memory/INDEX.md": "bc39968244675ac4c6736c3aa0de6fd7fc4db6bd8c6b62ddb715ff729f871b89",
     "memory/notes/infisical-secret-transport.md": "ff24f58e470750b68ebc485b40c695bd622246d04dddb0359879b41867eca8f8",
     "memory/notes/listener-checkpoint-ownership.md": "2d653a966925c84b19637f48addd0c91f21ead28ea35da585735719c5f36f3bf",
     "stats.json": "9c061f79bb70731fd2c8d3ee02e58bf7e09f2422eb7e5c5b97010f3123c7a727"
   },
-  "sealed": "67eeda58bff3d7d788e781f4ce98448a71162744",
+  "sealed": "0977bbca7465c2c4676cd3fdde0b548303418237",
   "version": 1
 }
