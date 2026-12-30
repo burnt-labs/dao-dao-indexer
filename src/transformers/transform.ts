@@ -10,8 +10,21 @@ import {
 
 import { getProcessedTransformers } from './transformers'
 
+/**
+ * Transform state events and save the transformations.
+ *
+ * When one block's events are transformed in several calls, pass the result of
+ * the previous call as `previousTransformations`. The database fallback only
+ * finds transformations from earlier blocks, so without them a transformation
+ * that builds on its last value (a list, for example) would start over and
+ * overwrite what the previous call saved.
+ */
 export const transformParsedStateEvents = async (
-  events: ParsedWasmStateEvent[]
+  events: ParsedWasmStateEvent[],
+  previousTransformations: Pick<
+    WasmStateEventTransformation,
+    'contractAddress' | 'name' | 'value'
+  >[] = []
 ): Promise<WasmStateEventTransformation[]> => {
   if (events.length === 0) {
     return []
@@ -111,6 +124,16 @@ export const transformParsedStateEvents = async (
 
               if (evaluatedTransformation) {
                 return evaluatedTransformation.value
+              }
+
+              const previousTransformation = previousTransformations.find(
+                (transformation) =>
+                  transformation.contractAddress ===
+                    pendingTransformation.contractAddress &&
+                  transformation.name === pendingTransformation.name
+              )
+              if (previousTransformation) {
+                return previousTransformation.value
               }
 
               // Fallback to database.

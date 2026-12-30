@@ -51,6 +51,41 @@ export const scheduleDelayedContractStateRecoveries = async (
 
 export { CONTRACT_STATE_RECOVERY_DELAY_MS }
 
+/**
+ * Keep only the events of contracts that are new to the database. A contract
+ * info write is not proof of a new contract: a migration, an admin change or a
+ * chain upgrade rewrites the record of contracts that are already indexed.
+ *
+ * A contract first seen in the event's own block still counts as new, since an
+ * extractor or an earlier attempt of this export may have saved it already. The
+ * recovery job ID contains the address and height, so it is not queued twice.
+ *
+ * Must run before the contracts are saved. Throws if the lookup fails.
+ */
+const filterNewContractEvents = async <
+  T extends DelayedContractStateRecoveryEvent
+>(
+  contractEvents: T[]
+): Promise<T[]> => {
+  const existing = await Contract.findAll({
+    attributes: ['address', 'instantiatedAtBlockHeight'],
+    where: {
+      address: [...new Set(contractEvents.map(({ address }) => address))],
+    },
+  })
+  const firstSeenAt = new Map(
+    existing.map(({ address, instantiatedAtBlockHeight }) => [
+      address,
+      instantiatedAtBlockHeight,
+    ])
+  )
+
+  return contractEvents.filter(
+    ({ address, blockHeight }) =>
+      !firstSeenAt.has(address) || firstSeenAt.get(address) === blockHeight
+  )
+}
+
 // Only save specific state events for contracts matching these code IDs keys.
 const CONTRACT_STATE_EVENT_KEY_ALLOWLIST: Partial<
   Record<
@@ -320,7 +355,9 @@ export const wasm: HandlerMaker<WasmExportData> = async ({
       event.type === 'contract' ? event.data : []
     )
     if (contractEvents.length > 0) {
-      await scheduleDelayedContractStateRecoveries(contractEvents)
+      await scheduleDelayedContractStateRecoveries(
+        await filterNewContractEvents(contractEvents)
+      )
 
       await Contract.bulkCreate(
         contractEvents.map(

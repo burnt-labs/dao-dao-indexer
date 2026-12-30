@@ -97,78 +97,97 @@ export const recoverContractState = async ({
   fetchPage: (args: FetchPageArgs) => Promise<FetchPageResult>
 } & RecoverContractStateDeps): Promise<ContractStateRecovery> => {
   const blockTimestamp = new Date(Number(blockTimeUnixMs))
-  const events: ParsedWasmStateEvent[] = []
+  const result: ContractStateRecovery = {
+    count: 0,
+    events: 0,
+    transformations: 0,
+  }
+  let contractEnsured = false
+  // Transformations of the last page that saved events. Pages are in key order,
+  // so a list built from a range of keys can continue on the next page.
+  let previousTransformations: Awaited<ReturnType<typeof transformEvents>> = []
   let nextKey: Uint8Array | undefined
 
+  // Finish each page before fetching the next one, so that memory use depends on
+  // the page size and not on how much state the contract has.
   do {
     const page = await fetchPage({ address, pageLimit, nextKey })
-    events.push(
-      ...page.models.map(({ key, value }) => {
-        const valueString = bytesToUtf8(value)
-        let valueJson = null
-        try {
-          valueJson = JSON.parse(valueString)
-        } catch {
-          // Leave non-JSON values as null, matching wasm event parsing.
-        }
-
-        return {
-          type: 'state' as const,
-          codeId,
-          contractAddress: address,
-          blockHeight,
-          blockTimeUnixMs,
-          blockTimestamp,
-          key: Array.from(key).join(','),
-          value: valueString,
-          valueJson,
-          delete: false,
-        }
-      })
-    )
+    // The server may return fewer entries than requested on any page, so only
+    // an empty next key marks the last page.
     nextKey = page.nextKey && page.nextKey.length > 0 ? page.nextKey : undefined
+
+    const events = page.models.map(({ key, value }): ParsedWasmStateEvent => {
+      const valueString = bytesToUtf8(value)
+      let valueJson = null
+      try {
+        valueJson = JSON.parse(valueString)
+      } catch {
+        // Leave non-JSON values as null, matching wasm event parsing.
+      }
+
+      return {
+        type: 'state' as const,
+        codeId,
+        contractAddress: address,
+        blockHeight,
+        blockTimeUnixMs,
+        blockTimestamp,
+        key: Array.from(key).join(','),
+        value: valueString,
+        valueJson,
+        delete: false,
+      }
+    })
+    if (!events.length) {
+      continue
+    }
+    result.count += events.length
+
+    let latestEvents: Map<string, LatestStateEvent> | undefined
+    if (getLatestEvents) {
+      latestEvents = await getLatestEvents(events)
+    } else if (getLatestEvent === defaultGetLatestEvent) {
+      latestEvents = await defaultGetLatestEvents(events)
+    }
+
+    const eventsToSave: ParsedWasmStateEvent[] = []
+    for (const event of events) {
+      const latestEvent = latestEvents
+        ? latestEvents.get(stateEventKey(event))
+        : await getLatestEvent(event)
+      if (!latestEvent || !isUnchangedLiveState(event, latestEvent)) {
+        eventsToSave.push(event)
+      }
+    }
+
+    if (!eventsToSave.length) {
+      continue
+    }
+
+    if (!contractEnsured) {
+      await ensureContract({ address, codeId, blockHeight, blockTimeUnixMs })
+      contractEnsured = true
+    }
+
+    const savedEvents = await saveEvents(eventsToSave)
+    const parsedEvents = eventsToSave.filter((event, index) => {
+      const savedEvent = savedEvents[index]
+      return savedEvent?.contract !== undefined || event.codeId > 0
+    })
+    previousTransformations = await transformEvents(
+      parsedEvents,
+      previousTransformations
+    )
+
+    // Per page, so the block of the saved events exists even if a later page
+    // fails: a retry runs at a newer block and skips what is already saved.
+    await updateState({ blockHeight, blockTimeUnixMs })
+
+    result.events += savedEvents.length
+    result.transformations += previousTransformations.length
   } while (nextKey)
 
-  if (!events.length) {
-    return { count: 0, events: 0, transformations: 0 }
-  }
-
-  let latestEvents: Map<string, LatestStateEvent> | undefined
-  if (getLatestEvents) {
-    latestEvents = await getLatestEvents(events)
-  } else if (getLatestEvent === defaultGetLatestEvent) {
-    latestEvents = await defaultGetLatestEvents(events)
-  }
-
-  const eventsToSave: ParsedWasmStateEvent[] = []
-  for (const event of events) {
-    const latestEvent = latestEvents
-      ? latestEvents.get(stateEventKey(event))
-      : await getLatestEvent(event)
-    if (!latestEvent || !isUnchangedLiveState(event, latestEvent)) {
-      eventsToSave.push(event)
-    }
-  }
-
-  if (!eventsToSave.length) {
-    return { count: events.length, events: 0, transformations: 0 }
-  }
-
-  await ensureContract({ address, codeId, blockHeight, blockTimeUnixMs })
-  const savedEvents = await saveEvents(eventsToSave)
-  const parsedEvents = eventsToSave.filter((event, index) => {
-    const savedEvent = savedEvents[index]
-    return savedEvent?.contract !== undefined || event.codeId > 0
-  })
-  const transformations = await transformEvents(parsedEvents)
-
-  await updateState({ blockHeight, blockTimeUnixMs })
-
-  return {
-    count: events.length,
-    events: savedEvents.length,
-    transformations: transformations.length,
-  }
+  return result
 }
 
 export const defaultUpdateState = async ({
