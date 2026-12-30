@@ -199,6 +199,7 @@ describe('wasm handler excludedContractAddresses', () => {
       expect(events).toHaveLength(4)
 
       const writes = spyOnWrites()
+      vi.spyOn(Contract, 'findAll').mockResolvedValue([])
       const handler = await makeHandler({
         excludedContractAddresses: [excludedAddress],
       })

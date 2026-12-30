@@ -10,8 +10,18 @@ import {
 
 import { getProcessedTransformers } from './transformers'
 
+/**
+ * Transform state events and save the transformations.
+ *
+ * Set `continueBlock` when one block's events are transformed in several calls
+ * and no event is passed twice. A transformation that builds on its last value
+ * (a list, for example) then continues from what an earlier call saved for the
+ * same block. By default it starts from the last earlier block, so that
+ * transforming the same events again gives the same result.
+ */
 export const transformParsedStateEvents = async (
-  events: ParsedWasmStateEvent[]
+  events: ParsedWasmStateEvent[],
+  { continueBlock = false }: { continueBlock?: boolean } = {}
 ): Promise<WasmStateEventTransformation[]> => {
   if (events.length === 0) {
     return []
@@ -121,7 +131,7 @@ export const transformParsedStateEvents = async (
                       contractAddress: event.contractAddress,
                       name: pendingTransformation.name,
                       blockHeight: {
-                        [Op.lt]: event.blockHeight,
+                        [continueBlock ? Op.lte : Op.lt]: event.blockHeight,
                       },
                     },
                     order: [['blockHeight', 'DESC']],

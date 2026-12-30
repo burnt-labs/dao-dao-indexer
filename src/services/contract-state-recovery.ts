@@ -1,5 +1,6 @@
 import { fromUtf8 } from '@cosmjs/encoding'
-import { Op, Sequelize } from 'sequelize'
+import groupBy from 'lodash.groupby'
+import { Sequelize } from 'sequelize'
 
 import { Block, Contract, State, WasmStateEvent } from '@/db'
 import { transformParsedStateEvents } from '@/transformers'
@@ -97,78 +98,95 @@ export const recoverContractState = async ({
   fetchPage: (args: FetchPageArgs) => Promise<FetchPageResult>
 } & RecoverContractStateDeps): Promise<ContractStateRecovery> => {
   const blockTimestamp = new Date(Number(blockTimeUnixMs))
-  const events: ParsedWasmStateEvent[] = []
+  const result: ContractStateRecovery = {
+    count: 0,
+    events: 0,
+    transformations: 0,
+  }
+  let contractEnsured = false
   let nextKey: Uint8Array | undefined
 
+  // Finish each page before fetching the next one, so that memory use depends on
+  // the page size and not on how much state the contract has.
   do {
     const page = await fetchPage({ address, pageLimit, nextKey })
-    events.push(
-      ...page.models.map(({ key, value }) => {
-        const valueString = bytesToUtf8(value)
-        let valueJson = null
-        try {
-          valueJson = JSON.parse(valueString)
-        } catch {
-          // Leave non-JSON values as null, matching wasm event parsing.
-        }
-
-        return {
-          type: 'state' as const,
-          codeId,
-          contractAddress: address,
-          blockHeight,
-          blockTimeUnixMs,
-          blockTimestamp,
-          key: Array.from(key).join(','),
-          value: valueString,
-          valueJson,
-          delete: false,
-        }
-      })
-    )
+    // The server may return fewer entries than requested on any page, so only
+    // an empty next key marks the last page.
     nextKey = page.nextKey && page.nextKey.length > 0 ? page.nextKey : undefined
+
+    const events = page.models.map(({ key, value }): ParsedWasmStateEvent => {
+      const valueString = bytesToUtf8(value)
+      let valueJson = null
+      try {
+        valueJson = JSON.parse(valueString)
+      } catch {
+        // Leave non-JSON values as null, matching wasm event parsing.
+      }
+
+      return {
+        type: 'state' as const,
+        codeId,
+        contractAddress: address,
+        blockHeight,
+        blockTimeUnixMs,
+        blockTimestamp,
+        key: Array.from(key).join(','),
+        value: valueString,
+        valueJson,
+        delete: false,
+      }
+    })
+    if (!events.length) {
+      continue
+    }
+    result.count += events.length
+
+    let latestEvents: Map<string, LatestStateEvent> | undefined
+    if (getLatestEvents) {
+      latestEvents = await getLatestEvents(events)
+    } else if (getLatestEvent === defaultGetLatestEvent) {
+      latestEvents = await defaultGetLatestEvents(events)
+    }
+
+    const eventsToSave: ParsedWasmStateEvent[] = []
+    for (const event of events) {
+      const latestEvent = latestEvents
+        ? latestEvents.get(stateEventKey(event))
+        : await getLatestEvent(event)
+      if (!latestEvent || !isUnchangedLiveState(event, latestEvent)) {
+        eventsToSave.push(event)
+      }
+    }
+
+    if (!eventsToSave.length) {
+      continue
+    }
+
+    if (!contractEnsured) {
+      await ensureContract({ address, codeId, blockHeight, blockTimeUnixMs })
+      contractEnsured = true
+    }
+
+    const savedEvents = await saveEvents(eventsToSave)
+    const parsedEvents = eventsToSave.filter((event, index) => {
+      const savedEvent = savedEvents[index]
+      return savedEvent?.contract !== undefined || event.codeId > 0
+    })
+    // An earlier page, or an earlier attempt in the same block, may have saved
+    // the first part of a list.
+    const transformations = await transformEvents(parsedEvents, {
+      continueBlock: true,
+    })
+
+    // Per page, so the block of the saved events exists even if a later page
+    // fails: a retry skips what is already saved and may run at a newer block.
+    await updateState({ blockHeight, blockTimeUnixMs })
+
+    result.events += savedEvents.length
+    result.transformations += transformations.length
   } while (nextKey)
 
-  if (!events.length) {
-    return { count: 0, events: 0, transformations: 0 }
-  }
-
-  let latestEvents: Map<string, LatestStateEvent> | undefined
-  if (getLatestEvents) {
-    latestEvents = await getLatestEvents(events)
-  } else if (getLatestEvent === defaultGetLatestEvent) {
-    latestEvents = await defaultGetLatestEvents(events)
-  }
-
-  const eventsToSave: ParsedWasmStateEvent[] = []
-  for (const event of events) {
-    const latestEvent = latestEvents
-      ? latestEvents.get(stateEventKey(event))
-      : await getLatestEvent(event)
-    if (!latestEvent || !isUnchangedLiveState(event, latestEvent)) {
-      eventsToSave.push(event)
-    }
-  }
-
-  if (!eventsToSave.length) {
-    return { count: events.length, events: 0, transformations: 0 }
-  }
-
-  await ensureContract({ address, codeId, blockHeight, blockTimeUnixMs })
-  const savedEvents = await saveEvents(eventsToSave)
-  const parsedEvents = eventsToSave.filter((event, index) => {
-    const savedEvent = savedEvents[index]
-    return savedEvent?.contract !== undefined || event.codeId > 0
-  })
-  const transformations = await transformEvents(parsedEvents)
-
-  await updateState({ blockHeight, blockTimeUnixMs })
-
-  return {
-    count: events.length,
-    events: savedEvents.length,
-    transformations: transformations.length,
-  }
+  return result
 }
 
 export const defaultUpdateState = async ({
@@ -245,27 +263,52 @@ export const defaultGetLatestEvent = async ({
     attributes: ['value', 'valueJson', 'delete'],
   })
 
+/**
+ * The newest stored event of each key, deletes included. The database picks
+ * them, since a key can have millions of older versions.
+ */
 export const defaultGetLatestEvents = async (
   events: ParsedWasmStateEvent[]
 ): Promise<Map<string, LatestStateEvent>> => {
-  const addresses = [...new Set(events.map((event) => event.contractAddress))]
-  const keys = [...new Set(events.map((event) => event.key))]
-  const latestEvents = await WasmStateEvent.findAll({
-    where: {
-      contractAddress: { [Op.in]: addresses },
-      key: { [Op.in]: keys },
-    },
-    order: [['blockHeight', 'DESC']],
-    attributes: ['contractAddress', 'key', 'value', 'valueJson', 'delete'],
-  })
-
   const latestEventMap = new Map<string, LatestStateEvent>()
-  latestEvents.forEach((event) => {
-    const key = stateEventKey(event)
-    if (!latestEventMap.has(key)) {
-      latestEventMap.set(key, event)
-    }
-  })
+
+  // One query per contract, with `key` as the only DISTINCT ON column, so that
+  // TimescaleDB can use SkipScan and not read every version from the index.
+  for (const [contractAddress, contractEvents] of Object.entries(
+    groupBy(events, 'contractAddress')
+  )) {
+    const latestEvents = await WasmStateEvent.findAll({
+      attributes: [
+        // DISTINCT ON is not directly supported by Sequelize, so we need to
+        // cast to unknown and back to string to insert this at the beginning of
+        // the query.
+        Sequelize.literal('DISTINCT ON("key") \'\'') as unknown as string,
+        // Include `id` so that Sequelize doesn't prepend it to the query before
+        // the DISTINCT ON, which must come first.
+        'id',
+        'contractAddress',
+        'key',
+        'value',
+        'valueJson',
+        'delete',
+      ],
+      where: {
+        contractAddress,
+        key: [...new Set(contractEvents.map(({ key }) => key))],
+      },
+      order: [
+        // Needs to be first so we can use DISTINCT ON. The unique index stores
+        // `key` with `text_pattern_ops`, and only this operator matches its
+        // order. A plain sort would read and sort every version.
+        Sequelize.literal('"key" USING ~<~'),
+        ['blockHeight', 'DESC'],
+      ],
+    })
+
+    latestEvents.forEach((event) =>
+      latestEventMap.set(stateEventKey(event), event)
+    )
+  }
 
   return latestEventMap
 }
