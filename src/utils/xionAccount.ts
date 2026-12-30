@@ -41,7 +41,7 @@ export const XION_AUTHENTICATOR_TYPES: XionAuthenticatorType[] = [
 
 export type XionAuthenticatorIdentity = {
   type: XionAuthenticatorType
-  /** Login identity string, identical to what xion.js passes to Numia. */
+  /** Login identity string, the same value xion.js uses as the authenticator. */
   authenticator: string
 }
 
