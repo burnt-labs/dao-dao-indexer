@@ -1,3 +1,4 @@
+import { Op } from 'sequelize'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { State, WasmStateEventTransformation } from '@/db'
@@ -32,7 +33,6 @@ describe('transformParsedStateEvents', () => {
     ).mockImplementation((...keys) =>
       keys.includes('dao-vote-delegation') ? [CODE_ID] : []
     )
-    vi.spyOn(WasmStateEventTransformation, 'findOne').mockResolvedValue(null)
     vi.spyOn(WasmStateEventTransformation, 'bulkCreate').mockImplementation(
       async (records) => records as any
     )
@@ -42,18 +42,20 @@ describe('transformParsedStateEvents', () => {
     vi.restoreAllMocks()
   })
 
-  it('continues a list from the previous call for the same block', async () => {
-    const first = await transformParsedStateEvents([
-      hookCallerEvent('a'),
-      hookCallerEvent('b'),
-    ])
-    const second = await transformParsedStateEvents(
-      [hookCallerEvent('c')],
-      first
+  it.each([
+    ['continues a list saved for the same block', true, ['a', 'b']],
+    ['starts from earlier blocks by default', false, ['b']],
+  ])('%s', async (_, continueBlock, expected) => {
+    // The stored list is from the event's own block.
+    vi.spyOn(WasmStateEventTransformation, 'findOne').mockImplementation(
+      async (options: any) =>
+        Op.lte in options.where.blockHeight ? ({ value: ['a'] } as any) : null
     )
 
-    expect(second).toMatchObject([
-      { name: 'proposalHookCallers', value: ['a', 'b', 'c'] },
-    ])
+    expect(
+      await transformParsedStateEvents([hookCallerEvent('b')], {
+        continueBlock,
+      })
+    ).toMatchObject([{ name: 'proposalHookCallers', value: expected }])
   })
 })
