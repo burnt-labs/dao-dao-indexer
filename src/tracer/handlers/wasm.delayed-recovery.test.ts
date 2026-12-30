@@ -167,6 +167,8 @@ describe('wasm handler contract state recovery', () => {
         known.map((address) => ({
           address,
           codeId: 1,
+          admin: 'juno1oldadmin',
+          label: 'old label',
           instantiatedAtBlockHeight: '100',
         }))
       )
@@ -179,9 +181,11 @@ describe('wasm handler contract state recovery', () => {
       expect(addDelayed.mock.calls).toEqual([
         [{ address: added, detectedBlockHeight: HEIGHT }],
       ])
-      expect(await Contract.count({ where: { codeId: 2 } })).toBe(
-        upgradeBatch.length
-      )
+      expect(
+        await Contract.count({
+          where: { codeId: 2, admin: 'juno1admin', label: 'label' },
+        })
+      ).toBe(upgradeBatch.length)
     })
   })
 })
