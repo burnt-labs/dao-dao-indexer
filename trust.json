@@ -2,8 +2,8 @@
   "files": {
     "memory/INDEX.md": "9a142e422f637eeee340e5b0114717a5fd0794511cbaeee71d4967301e76adac",
     "memory/notes/contract-recovery-newness-before-upsert.md": "6d3c77e8d932864bc0a9722f0a9303200ab41d468e1f9a70374a6519e984efe6",
-    "stats.json": "e89e23faa695e08a4d8ab170905556c04d8e1adaeca66b3bc3970d05e87f7ef2"
+    "stats.json": "95ef45df96acd6bafec98df0b981767b50a42992e052f90a739d6a80bee57888"
   },
-  "sealed": "0e04633e5844bf9976ae49f5940777453d00bfd7",
+  "sealed": "036a01c2c22085b621d4014e44127412ed4ebdca",
   "version": 1
 }
